@@ -1,0 +1,16 @@
+[package]
+name = "vault"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Minimalist two-pane TUI file manager with deep-mtime sorting and mouse support"
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
