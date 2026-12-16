@@ -24,11 +24,12 @@ echo "Installed vault to ${INSTALL_DIR}/vault"
 if [ "$(uname -s)" = "Linux" ]; then
     DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
     APP_DIR="${DATA_DIR}/applications"
-    ICON_DIR="${DATA_DIR}/icons/hicolor/scalable/apps"
+    ICON_DIR="${DATA_DIR}/icons/hicolor/256x256/apps"
     if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}${XDG_CURRENT_DESKTOP:-}" ] || [ -d "$APP_DIR" ]; then
         mkdir -p "$APP_DIR" "$ICON_DIR"
-        if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/vault.svg" ]; then
-            cp "${SCRIPT_DIR}/vault.svg" "${ICON_DIR}/vault.svg"
+        if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/vault.png" ]; then
+            cp "${SCRIPT_DIR}/vault.png" "${ICON_DIR}/vault.png"
+            rm -f "${DATA_DIR}/icons/hicolor/scalable/apps/vault.svg"
             ICON_NAME="vault"
         else
             ICON_NAME="system-file-manager"
