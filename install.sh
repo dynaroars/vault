@@ -22,9 +22,17 @@ echo "Installed vault to ${INSTALL_DIR}/vault"
 "${INSTALL_DIR}/vault" --version
 
 if [ "$(uname -s)" = "Linux" ]; then
-    APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
+    APP_DIR="${DATA_DIR}/applications"
+    ICON_DIR="${DATA_DIR}/icons/hicolor/scalable/apps"
     if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}${XDG_CURRENT_DESKTOP:-}" ] || [ -d "$APP_DIR" ]; then
-        mkdir -p "$APP_DIR"
+        mkdir -p "$APP_DIR" "$ICON_DIR"
+        if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/vault.svg" ]; then
+            cp "${SCRIPT_DIR}/vault.svg" "${ICON_DIR}/vault.svg"
+            ICON_NAME="vault"
+        else
+            ICON_NAME="system-file-manager"
+        fi
         VEX_BIN=""
         if [ -x "${INSTALL_DIR}/vex" ]; then
             VEX_BIN="${INSTALL_DIR}/vex"
@@ -47,13 +55,16 @@ Name=vault
 GenericName=File Manager
 Comment=Minimalist two-pane TUI file manager with deep-mtime sorting
 Exec=${EXEC_LINE}
-Icon=system-file-manager
+Icon=${ICON_NAME}
 Terminal=${TERM_LINE}
 ${WM_CLASS_LINE:+${WM_CLASS_LINE}
 }Categories=System;FileTools;FileManager;ConsoleOnly;
 Keywords=files;folders;explorer;manager;terminal;
 MimeType=inode/directory;
 EOF
+        if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+            gtk-update-icon-cache -f -t "${DATA_DIR}/icons/hicolor" 2>/dev/null || true
+        fi
         if command -v update-desktop-database >/dev/null 2>&1; then
             update-desktop-database "$APP_DIR" 2>/dev/null || true
         fi

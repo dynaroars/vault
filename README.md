@@ -1,4 +1,4 @@
-# vault
+# <img src="vault.svg" width="36" align="absmiddle" alt=""> vault
 
 Minimalist two-pane TUI file manager in Rust (`libc`-only), designed to pair with `vex` and `vmacs`.
 
@@ -15,7 +15,7 @@ Minimalist two-pane TUI file manager in Rust (`libc`-only), designed to pair wit
 ./install.sh
 ```
 
-Installs `~/.local/bin/vault` and `~/.local/share/applications/vault.desktop` (launches inside `vex` if installed).
+Installs `~/.local/bin/vault`, `~/.local/share/applications/vault.desktop`, and `~/.local/share/icons/hicolor/scalable/apps/vault.svg` (launches inside `vex` if installed).
 
 ## Usage
 
