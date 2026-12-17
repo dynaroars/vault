@@ -1,8 +1,10 @@
 use std::cmp::Ordering;
 use std::env;
 use std::fs;
+use std::ffi::CString;
+use std::os::unix::ffi::OsStrExt;
 use std::io::{self, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -165,74 +167,98 @@ pub fn sort_entries(
     });
 }
 
-fn unique_dest_path(dst_dir: &Path, name: &str) -> PathBuf {
+pub fn rename_new(src: &Path, dst: &Path) -> io::Result<()> {
+    if src == dst {
+        return Ok(());
+    }
+    let src = CString::new(src.as_os_str().as_bytes())?;
+    let dst = CString::new(dst.as_os_str().as_bytes())?;
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD, src.as_ptr(), libc::AT_FDCWD, dst.as_ptr(), libc::RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+fn available(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+fn check_destination(src: &Path, dst_dir: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(src)?.is_dir() && dst_dir.canonicalize()?.starts_with(src.canonicalize()?) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "destination is inside source"));
+    }
+    Ok(())
+}
+
+fn unique_dest_path(src: &Path, dst_dir: &Path) -> io::Result<PathBuf> {
+    check_destination(src, dst_dir)?;
+    let name = src.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let candidate = dst_dir.join(name);
-    if !candidate.exists() && fs::symlink_metadata(&candidate).is_err() {
-        return candidate;
+    if available(&candidate)? {
+        return Ok(candidate);
     }
     let path = Path::new(name);
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(name);
-    let ext = path.extension().and_then(|s| s.to_str());
-    for i in 1..10_000 {
-        let new_name = match ext {
-            Some(e) if !stem.is_empty() && !name.starts_with('.') => {
-                if i == 1 {
-                    format!("{stem} (copy).{e}")
-                } else {
-                    format!("{stem} (copy {i}).{e}")
-                }
-            }
-            _ => {
-                if i == 1 {
-                    format!("{name} (copy)")
-                } else {
-                    format!("{name} (copy {i})")
-                }
-            }
-        };
-        let p = dst_dir.join(new_name);
-        if !p.exists() && fs::symlink_metadata(&p).is_err() {
-            return p;
+    let ext = path.extension().filter(|_| !name.as_bytes().starts_with(b"."));
+    let mut i = 0u64;
+    loop {
+        i += 1;
+        let mut copy = if ext.is_some() { path.file_stem().unwrap_or(name) } else { name }.to_owned();
+        if i == 1 {
+            copy.push(" (copy)");
+        } else {
+            copy.push(format!(" (copy {i})"));
+        }
+        if let Some(ext) = ext {
+            copy.push(".");
+            copy.push(ext);
+        }
+        let dest = dst_dir.join(copy);
+        if available(&dest)? {
+            return Ok(dest);
         }
     }
-    dst_dir.join(format!("{name}.copy"))
 }
 
 fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
-    let lmeta = fs::symlink_metadata(src)?;
-    if lmeta.file_type().is_symlink() {
-        let target = fs::read_link(src)?;
-        std::os::unix::fs::symlink(target, dst)?;
-        return Ok(());
+    let meta = fs::symlink_metadata(src)?;
+    if meta.is_symlink() {
+        return std::os::unix::fs::symlink(fs::read_link(src)?, dst);
     }
-    if lmeta.is_dir() {
-        fs::create_dir_all(dst)?;
-        for entry in fs::read_dir(src)? {
-            let entry = entry?;
-            copy_recursive(&entry.path(), &dst.join(entry.file_name()))?;
+    if meta.is_dir() {
+        fs::DirBuilder::new().mode(0o700).create(dst)?;
+        let result = (|| {
+            for entry in fs::read_dir(src)? {
+                let entry = entry?;
+                copy_recursive(&entry.path(), &dst.join(entry.file_name()))?;
+            }
+            fs::set_permissions(dst, fs::Permissions::from_mode(meta.mode() & 0o777))
+        })();
+        if result.is_err() {
+            let _ = fs::remove_dir_all(dst);
         }
-        Ok(())
+        result
+    } else if meta.is_file() {
+        let mut input = fs::File::open(src)?;
+        let mut output = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(dst)?;
+        let result = io::copy(&mut input, &mut output)
+            .and_then(|_| output.set_permissions(fs::Permissions::from_mode(meta.mode() & 0o777)));
+        if result.is_err() {
+            let _ = fs::remove_file(dst);
+        }
+        result
     } else {
-        fs::copy(src, dst)?;
-        Ok(())
+        Err(io::Error::new(io::ErrorKind::Unsupported, "cannot copy special file"))
     }
 }
 
 pub fn copy_to_dir(src: &Path, dst_dir: &Path) -> io::Result<PathBuf> {
-    let name = src
-        .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid source name"))?
-        .to_string_lossy();
-    let dst = unique_dest_path(dst_dir, &name);
-    if src.is_dir() && dst.starts_with(src) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "cannot copy a directory into itself",
-        ));
-    }
+    let dst = unique_dest_path(src, dst_dir)?;
     copy_recursive(src, &dst)?;
     Ok(dst)
 }
@@ -241,18 +267,8 @@ pub fn move_to_dir(src: &Path, dst_dir: &Path) -> io::Result<PathBuf> {
     if src.parent() == Some(dst_dir) {
         return Ok(src.to_path_buf());
     }
-    let name = src
-        .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid source name"))?
-        .to_string_lossy();
-    let dst = unique_dest_path(dst_dir, &name);
-    if src.is_dir() && dst.starts_with(src) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "cannot move a directory into itself",
-        ));
-    }
-    match fs::rename(src, &dst) {
+    let dst = unique_dest_path(src, dst_dir)?;
+    match rename_new(src, &dst) {
         Ok(()) => Ok(dst),
         Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
             copy_recursive(src, &dst)?;
@@ -273,7 +289,6 @@ pub fn delete_permanent(path: &Path) -> io::Result<()> {
 }
 
 fn percent_encode_path(path: &Path) -> String {
-    use std::os::unix::ffi::OsStrExt;
     let mut out = String::new();
     for &b in path.as_os_str().as_bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
@@ -315,8 +330,10 @@ pub fn trash_path(src: &Path) -> io::Result<PathBuf> {
 
     let mut trash_name = base_name.to_string();
     let mut counter = 1u32;
-    while files_dir.join(&trash_name).exists()
-        || info_dir.join(format!("{trash_name}.trashinfo")).exists()
+    check_destination(&abs_src, &files_dir)?;
+    check_destination(&abs_src, &info_dir)?;
+    while !available(&files_dir.join(&trash_name))?
+        || !available(&info_dir.join(format!("{trash_name}.trashinfo")))?
     {
         trash_name = format!("{base_name}.{counter}");
         counter += 1;
@@ -327,19 +344,21 @@ pub fn trash_path(src: &Path) -> io::Result<PathBuf> {
     let del_date = format_iso8601_now();
     let encoded = percent_encode_path(&abs_src);
     let info_content = format!("[Trash Info]\nPath={encoded}\nDeletionDate={del_date}\n");
-    fs::write(&info_path, info_content)?;
+    let mut info = fs::File::create_new(&info_path)?;
+    if let Err(e) = info.write_all(info_content.as_bytes()) {
+        let _ = fs::remove_file(&info_path);
+        return Err(e);
+    }
 
-    match fs::rename(&abs_src, &dest_path) {
+    match rename_new(&abs_src, &dest_path) {
         Ok(()) => Ok(dest_path),
         Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
             if let Err(ce) = copy_recursive(&abs_src, &dest_path) {
                 let _ = fs::remove_file(&info_path);
                 return Err(ce);
             }
-            if let Err(re) = delete_permanent(&abs_src) {
-                let _ = fs::remove_file(&info_path);
-                return Err(re);
-            }
+            // The trash copy is complete even if removing the original fails.
+            delete_permanent(&abs_src)?;
             Ok(dest_path)
         }
         Err(e) => {
@@ -350,12 +369,13 @@ pub fn trash_path(src: &Path) -> io::Result<PathBuf> {
 }
 
 pub fn open_external(path: &Path) -> io::Result<()> {
-    Command::new("xdg-open")
+    let mut child = Command::new("xdg-open")
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
+    std::thread::spawn(move || { let _ = child.wait(); });
     Ok(())
 }
 
@@ -572,5 +592,40 @@ mod tests {
         assert_eq!(fs::read_to_string(m).unwrap(), "hello");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_and_copy_never_replace_existing_entries() {
+        let dir = env::temp_dir().join(format!("vault_rename_{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let a = dir.join("a");
+        let b = dir.join("b");
+        fs::write(&a, "one").unwrap();
+        fs::write(&b, "two").unwrap();
+        assert_eq!(rename_new(&a, &b).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert!(copy_recursive(&a, &b).is_err());
+        assert_eq!(fs::read_to_string(&b).unwrap(), "two");
+        fs::remove_file(&b).unwrap();
+        std::os::unix::fs::symlink("missing", &b).unwrap();
+        assert!(rename_new(&a, &b).is_err());
+        assert!(copy_recursive(&a, &b).is_err());
+        assert!(b.is_symlink());
+        assert!(!dir.join("missing").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_aliased_descendants_and_preserves_raw_names() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = env::temp_dir().join(format!("vault_alias_{}", std::process::id()));
+        let src = root.join("source");
+        let alias = root.join("alias");
+        fs::create_dir_all(&src).unwrap();
+        std::os::unix::fs::symlink(&src, &alias).unwrap();
+        assert_eq!(copy_to_dir(&src, &alias).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        let name = std::ffi::OsStr::from_bytes(b"x\xff.txt");
+        fs::write(src.join(name), "hello").unwrap();
+        assert_eq!(copy_to_dir(&src.join(name), &root).unwrap(), root.join(name));
+        fs::remove_dir_all(root).unwrap();
     }
 }

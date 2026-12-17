@@ -391,14 +391,15 @@ impl App {
                 }
                 for entry in &mut pane.all_entries {
                     if entry.path == res.dir {
-                        entry.deep_mtime = Some(res.mtime);
+                        entry.deep_mtime = res.mtime;
                         entry.scanning = false;
                         pane_dirty = true;
                     }
                 }
             }
             if pane_dirty {
-                pane.resort(self.use_deep, self.dirs_first, None);
+                let selected = pane.selected().map(|e| e.path.clone());
+                pane.resort(self.use_deep, self.dirs_first, selected.as_deref());
                 changed = true;
             }
         }
@@ -944,7 +945,7 @@ impl App {
                     if !name.is_empty() && !name.contains('/') {
                         if let Some(parent) = orig.parent() {
                             let new_path = parent.join(name);
-                            match fs::rename(&*orig, &new_path) {
+                            match crate::fs_ops::rename_new(orig, &new_path) {
                                 Ok(()) => {
                                     self.engine.invalidate_under(parent);
                                     self.reload_both();
@@ -1800,7 +1801,7 @@ fn display_width(s: &str) -> usize {
 
 fn truncate_to_width(s: &str, max_w: usize) -> String {
     if display_width(s) <= max_w {
-        return s.to_string();
+        return s.replace(char::is_control, "�");
     }
     if max_w == 0 {
         return String::new();
@@ -1813,7 +1814,7 @@ fn truncate_to_width(s: &str, max_w: usize) -> String {
             out.push('…');
             break;
         }
-        out.push(c);
+        out.push(if c.is_control() { '�' } else { c });
         w += cw;
     }
     out
@@ -1868,4 +1869,16 @@ pub fn run(left: PathBuf, right: PathBuf) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filenames_cannot_emit_terminal_controls() {
+        assert_eq!(truncate_to_width("a\x1b[H\nb", 10), "a�[H�b");
+        assert_eq!(truncate_to_width("a\x1b[H\nb", 3), "a�…");
+    }
 }

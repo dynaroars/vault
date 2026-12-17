@@ -126,8 +126,17 @@ impl Terminal {
     }
 
     pub fn read_byte(&self, timeout_ms: i32) -> ReadByte {
+        self.read_input(timeout_ms, true)
+    }
+
+    // A resize must not split a UTF-8 character, escape sequence or paste.
+    pub fn read_continuation(&self, timeout_ms: i32) -> ReadByte {
+        self.read_input(timeout_ms, false)
+    }
+
+    fn read_input(&self, timeout_ms: i32, report_resize: bool) -> ReadByte {
         loop {
-            if self.take_resized() {
+            if report_resize && self.take_resized() {
                 return ReadByte::Resized;
             }
             let mut pfd = libc::pollfd {
@@ -139,7 +148,7 @@ impl Terminal {
             if ret < 0 {
                 let err = io::Error::last_os_error();
                 if err.kind() == io::ErrorKind::Interrupted {
-                    if self.take_resized() {
+                    if report_resize && self.take_resized() {
                         return ReadByte::Resized;
                     }
                     continue;
@@ -151,6 +160,9 @@ impl Terminal {
             }
             let mut b: u8 = 0;
             let n = unsafe { libc::read(libc::STDIN_FILENO, &mut b as *mut u8 as *mut _, 1) };
+            if n < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
             if n <= 0 {
                 return ReadByte::Eof;
             }

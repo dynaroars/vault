@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -97,14 +97,16 @@ pub fn compute_deep_mtime(root: &Path, skip_build_cache: bool) -> Option<i64> {
 }
 
 struct ScanJob {
+    id: u64,
     dir: PathBuf,
     skip_build_cache: bool,
 }
 
 pub struct ScanResult {
+    id: u64,
     pub dir: PathBuf,
     pub skip_build_cache: bool,
-    pub mtime: i64,
+    pub mtime: Option<i64>,
 }
 
 struct SharedQueue {
@@ -116,7 +118,8 @@ pub struct DeepMtimeEngine {
     queue: Arc<(Mutex<SharedQueue>, Condvar)>,
     rx: mpsc::Receiver<ScanResult>,
     cache: HashMap<(PathBuf, bool), i64>,
-    in_flight: HashSet<(PathBuf, bool)>,
+    in_flight: HashMap<(PathBuf, bool), u64>,
+    next_id: u64,
 }
 
 impl DeepMtimeEngine {
@@ -147,13 +150,12 @@ impl DeepMtimeEngine {
                         guard.jobs.pop_front()
                     };
                     if let Some(job) = job {
-                        if let Some(mtime) = compute_deep_mtime(&job.dir, job.skip_build_cache) {
-                            let _ = tx.send(ScanResult {
-                                dir: job.dir,
-                                skip_build_cache: job.skip_build_cache,
-                                mtime,
-                            });
-                        }
+                        let _ = tx.send(ScanResult {
+                            id: job.id,
+                            mtime: compute_deep_mtime(&job.dir, job.skip_build_cache),
+                            dir: job.dir,
+                            skip_build_cache: job.skip_build_cache,
+                        });
                     }
                 }
             });
@@ -163,7 +165,8 @@ impl DeepMtimeEngine {
             queue,
             rx,
             cache: HashMap::new(),
-            in_flight: HashSet::new(),
+            in_flight: HashMap::new(),
+            next_id: 0,
         }
     }
 
@@ -173,13 +176,15 @@ impl DeepMtimeEngine {
 
     pub fn request(&mut self, dir: PathBuf, skip_build_cache: bool) {
         let key = (dir.clone(), skip_build_cache);
-        if self.cache.contains_key(&key) || self.in_flight.contains(&key) {
+        if self.cache.contains_key(&key) || self.in_flight.contains_key(&key) {
             return;
         }
-        self.in_flight.insert(key);
+        self.next_id += 1;
+        self.in_flight.insert(key, self.next_id);
         let (lock, cvar) = &*self.queue;
         let mut guard = lock.lock().unwrap();
         guard.jobs.push_back(ScanJob {
+            id: self.next_id,
             dir,
             skip_build_cache,
         });
@@ -190,8 +195,13 @@ impl DeepMtimeEngine {
         let mut out = Vec::new();
         while let Ok(res) = self.rx.try_recv() {
             let key = (res.dir.clone(), res.skip_build_cache);
+            if self.in_flight.get(&key) != Some(&res.id) {
+                continue;
+            }
             self.in_flight.remove(&key);
-            self.cache.insert(key, res.mtime);
+            if let Some(mtime) = res.mtime {
+                self.cache.insert(key, mtime);
+            }
             out.push(res);
         }
         out
@@ -213,7 +223,10 @@ impl DeepMtimeEngine {
         self.cache
             .retain(|(k, _), _| !k.starts_with(path) && !path.starts_with(k));
         self.in_flight
-            .retain(|(k, _)| !k.starts_with(path) && !path.starts_with(k));
+            .retain(|(k, _), _| !k.starts_with(path) && !path.starts_with(k));
+        self.queue.0.lock().unwrap().jobs.retain(|job| {
+            !job.dir.starts_with(path) && !path.starts_with(&job.dir)
+        });
     }
 }
 
@@ -283,5 +296,24 @@ mod tests {
         assert_eq!(compute_deep_mtime(&root, false), Some(1_700_009_999));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missing_directory_completes_and_can_be_retried() {
+        let mut engine = DeepMtimeEngine::new();
+        let dir = std::env::temp_dir().join(format!("vault_missing_{}", std::process::id()));
+        engine.request(dir.clone(), false);
+        engine.clear_cache();
+        engine.request(dir.clone(), false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut results = Vec::new();
+        while engine.has_pending() && std::time::Instant::now() < deadline {
+            results.extend(engine.drain_results());
+            thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(!engine.has_pending());
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id, 2);
+        assert!(engine.get_cached(&dir, false).is_none());
     }
 }
