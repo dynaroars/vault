@@ -122,7 +122,6 @@ impl Pane {
         &mut self,
         show_hidden: bool,
         use_deep: bool,
-        skip_build_cache: bool,
         dirs_first: bool,
         engine: &mut DeepMtimeEngine,
         select_path: Option<&Path>,
@@ -132,12 +131,12 @@ impl Pane {
             Ok(mut entries) => {
                 for e in &mut entries {
                     if use_deep && e.is_dir && !e.is_symlink {
-                        if let Some(m) = engine.get_cached(&e.path, skip_build_cache) {
+                        if let Some(m) = engine.get_cached(&e.path) {
                             e.deep_mtime = Some(m);
                             e.scanning = false;
                         } else {
                             e.scanning = true;
-                            engine.request(e.path.clone(), skip_build_cache);
+                            engine.request(e.path.clone());
                         }
                     }
                 }
@@ -174,15 +173,14 @@ impl Pane {
         );
         self.rebuild_visible();
 
-        if let Some(target) = keep_path {
-            if let Some(pos) = self
+        if let Some(target) = keep_path
+            && let Some(pos) = self
                 .visible
                 .iter()
                 .position(|&idx| self.all_entries[idx].path == target)
-            {
-                self.cursor = pos;
-                return;
-            }
+        {
+            self.cursor = pos;
+            return;
         }
         if self.visible.is_empty() {
             self.cursor = 0;
@@ -287,7 +285,6 @@ enum BarAction {
     Trash,
     Edit,
     ToggleDeep,
-    ToggleSkipCache,
     ToggleHidden,
     Help,
     Quit,
@@ -320,7 +317,6 @@ struct App {
     active: usize,
     show_hidden: bool,
     use_deep: bool,
-    skip_build_cache: bool,
     dirs_first: bool,
     engine: DeepMtimeEngine,
     prompt: Option<Prompt>,
@@ -339,7 +335,6 @@ impl App {
             active: 0,
             show_hidden: false,
             use_deep: true,
-            skip_build_cache: true,
             dirs_first: true,
             engine: DeepMtimeEngine::new(),
             prompt: None,
@@ -363,7 +358,6 @@ impl App {
         self.panes[idx].reload(
             self.show_hidden,
             self.use_deep,
-            self.skip_build_cache,
             self.dirs_first,
             &mut self.engine,
             select_path,
@@ -386,9 +380,6 @@ impl App {
         for pane in &mut self.panes {
             let mut pane_dirty = false;
             for res in &results {
-                if res.skip_build_cache != self.skip_build_cache {
-                    continue;
-                }
                 for entry in &mut pane.all_entries {
                     if entry.path == res.dir {
                         entry.deep_mtime = res.mtime;
@@ -524,18 +515,6 @@ impl App {
                         "Deep folder mtime: ON"
                     } else {
                         "Deep folder mtime: OFF (shallow)"
-                    },
-                    false,
-                );
-            }
-            BarAction::ToggleSkipCache => {
-                self.skip_build_cache = !self.skip_build_cache;
-                self.reload_both();
-                self.set_status(
-                    if self.skip_build_cache {
-                        "Deep mtime: skipping build/cache dirs"
-                    } else {
-                        "Deep mtime: scanning all dirs"
                     },
                     false,
                 );
@@ -731,7 +710,6 @@ impl App {
                 self.set_status(label, false);
             }
             Key::Char('t') => self.start_action(BarAction::ToggleDeep, term),
-            Key::Char('b') => self.start_action(BarAction::ToggleSkipCache, term),
             Key::Char('g') => {
                 self.dirs_first = !self.dirs_first;
                 self.panes[0].resort(self.use_deep, self.dirs_first, None);
@@ -879,13 +857,11 @@ impl App {
             }
 
             let now = Instant::now();
-            let is_double = self
-                .last_click
-                .is_some_and(|(lp, li, t)| {
-                    lp == pane_idx
-                        && li == entry_idx
-                        && now.duration_since(t) <= Duration::from_millis(DOUBLE_CLICK_MS)
-                });
+            let is_double = self.last_click.is_some_and(|(lp, li, t)| {
+                lp == pane_idx
+                    && li == entry_idx
+                    && now.duration_since(t) <= Duration::from_millis(DOUBLE_CLICK_MS)
+            });
             if is_double {
                 self.last_click = None;
                 self.open_selected(pane_idx);
@@ -1211,11 +1187,7 @@ impl App {
             ""
         };
         let mode_str = if self.use_deep {
-            if self.skip_build_cache {
-                "Deep mtime (skip build/cache)"
-            } else {
-                "Deep mtime (all dirs)"
-            }
+            "Deep mtime"
         } else {
             "Shallow mtime"
         };
@@ -1439,7 +1411,11 @@ impl App {
         let size_lbl = format!("Size{}", arrow_for(SortKey::Size));
         let date_lbl = format!(
             "{}{}",
-            if self.use_deep { "Modified*" } else { "Modified" },
+            if self.use_deep {
+                "Modified*"
+            } else {
+                "Modified"
+            },
             arrow_for(SortKey::Modified)
         );
 
@@ -1585,16 +1561,12 @@ impl App {
                 Prompt::ConfirmDelete { paths } => {
                     format!(" PERMANENTLY delete {} item(s)? [y/N] ", paths.len())
                 }
-                Prompt::ConfirmCopy { paths, dst } => format!(
-                    " Copy {} item(s) to {}? [y/N] ",
-                    paths.len(),
-                    dst.display()
-                ),
-                Prompt::ConfirmMove { paths, dst } => format!(
-                    " Move {} item(s) to {}? [y/N] ",
-                    paths.len(),
-                    dst.display()
-                ),
+                Prompt::ConfirmCopy { paths, dst } => {
+                    format!(" Copy {} item(s) to {}? [y/N] ", paths.len(), dst.display())
+                }
+                Prompt::ConfirmMove { paths, dst } => {
+                    format!(" Move {} item(s) to {}? [y/N] ", paths.len(), dst.display())
+                }
             };
             out.push_str(theme.active_path_bg);
             out.push_str(theme.active_path_fg);
@@ -1674,15 +1646,6 @@ impl App {
                 BarAction::ToggleDeep,
             ),
             (
-                "b",
-                if self.skip_build_cache {
-                    "NoCache*"
-                } else {
-                    "AllDirs"
-                },
-                BarAction::ToggleSkipCache,
-            ),
-            (
                 ".",
                 if self.show_hidden { "Dot*" } else { "Dot" },
                 BarAction::ToggleHidden,
@@ -1732,7 +1695,6 @@ impl App {
             " Sorting & Deep Modified Time ",
             "   s  /  R               Cycle sort (Modified/Name/Size) / Reverse",
             "   t                     Toggle Deep vs Shallow folder mtime",
-            "   b                     Toggle skipping build/cache dirs",
             "   g  /  .               Toggle folders-first / Hidden files",
             "   / (C-s)  /  C-g       Filter pane / Clear filter or marks",
             "   u (C-l)               Refresh & rescan deep mtimes",
@@ -1867,7 +1829,6 @@ pub fn run(left: PathBuf, right: PathBuf) -> io::Result<()> {
     }
     Ok(())
 }
-
 
 #[cfg(test)]
 mod tests {

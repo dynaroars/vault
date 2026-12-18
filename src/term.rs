@@ -92,15 +92,15 @@ impl Terminal {
                 _ => break,
             }
         }
-        if let Ok(s) = std::str::from_utf8(&resp) {
-            if let Some(is_light) = parse_osc11_light(s) {
-                return is_light;
-            }
+        if let Ok(s) = std::str::from_utf8(&resp)
+            && let Some(is_light) = parse_osc11_light(s)
+        {
+            return is_light;
         }
-        if let Ok(fgbg) = std::env::var("COLORFGBG") {
-            if let Some(bg) = fgbg.rsplit(';').next().and_then(|v| v.parse::<u8>().ok()) {
-                return bg >= 7;
-            }
+        if let Ok(fgbg) = std::env::var("COLORFGBG")
+            && let Some(bg) = fgbg.rsplit(';').next().and_then(|v| v.parse::<u8>().ok())
+        {
+            return bg >= 7;
         }
         false
     }

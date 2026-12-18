@@ -41,13 +41,10 @@ fn is_skipped_dir(name: &OsStr) -> bool {
 }
 
 fn is_virtual_fs_path(path: &Path) -> bool {
-    matches!(
-        path.to_str(),
-        Some("/proc" | "/sys" | "/dev" | "/run")
-    )
+    matches!(path.to_str(), Some("/proc" | "/sys" | "/dev" | "/run"))
 }
 
-pub fn compute_deep_mtime(root: &Path, skip_build_cache: bool) -> Option<i64> {
+pub fn compute_deep_mtime(root: &Path) -> Option<i64> {
     if is_virtual_fs_path(root) {
         return fs::symlink_metadata(root).ok().map(|m| m.mtime());
     }
@@ -74,7 +71,7 @@ pub fn compute_deep_mtime(root: &Path, skip_build_cache: bool) -> Option<i64> {
                 continue;
             };
             let is_dir = ft.is_dir(); // does not follow symlinks
-            if is_dir && skip_build_cache && is_skipped_dir(&entry.file_name()) {
+            if is_dir && is_skipped_dir(&entry.file_name()) {
                 continue;
             }
             let Ok(meta) = entry.metadata() else {
@@ -99,13 +96,11 @@ pub fn compute_deep_mtime(root: &Path, skip_build_cache: bool) -> Option<i64> {
 struct ScanJob {
     id: u64,
     dir: PathBuf,
-    skip_build_cache: bool,
 }
 
 pub struct ScanResult {
     id: u64,
     pub dir: PathBuf,
-    pub skip_build_cache: bool,
     pub mtime: Option<i64>,
 }
 
@@ -117,8 +112,8 @@ struct SharedQueue {
 pub struct DeepMtimeEngine {
     queue: Arc<(Mutex<SharedQueue>, Condvar)>,
     rx: mpsc::Receiver<ScanResult>,
-    cache: HashMap<(PathBuf, bool), i64>,
-    in_flight: HashMap<(PathBuf, bool), u64>,
+    cache: HashMap<PathBuf, i64>,
+    in_flight: HashMap<PathBuf, u64>,
     next_id: u64,
 }
 
@@ -152,9 +147,8 @@ impl DeepMtimeEngine {
                     if let Some(job) = job {
                         let _ = tx.send(ScanResult {
                             id: job.id,
-                            mtime: compute_deep_mtime(&job.dir, job.skip_build_cache),
+                            mtime: compute_deep_mtime(&job.dir),
                             dir: job.dir,
-                            skip_build_cache: job.skip_build_cache,
                         });
                     }
                 }
@@ -170,23 +164,21 @@ impl DeepMtimeEngine {
         }
     }
 
-    pub fn get_cached(&self, dir: &Path, skip_build_cache: bool) -> Option<i64> {
-        self.cache.get(&(dir.to_path_buf(), skip_build_cache)).copied()
+    pub fn get_cached(&self, dir: &Path) -> Option<i64> {
+        self.cache.get(dir).copied()
     }
 
-    pub fn request(&mut self, dir: PathBuf, skip_build_cache: bool) {
-        let key = (dir.clone(), skip_build_cache);
-        if self.cache.contains_key(&key) || self.in_flight.contains_key(&key) {
+    pub fn request(&mut self, dir: PathBuf) {
+        if self.cache.contains_key(&dir) || self.in_flight.contains_key(&dir) {
             return;
         }
         self.next_id += 1;
-        self.in_flight.insert(key, self.next_id);
+        self.in_flight.insert(dir.clone(), self.next_id);
         let (lock, cvar) = &*self.queue;
         let mut guard = lock.lock().unwrap();
         guard.jobs.push_back(ScanJob {
             id: self.next_id,
             dir,
-            skip_build_cache,
         });
         cvar.notify_one();
     }
@@ -194,13 +186,12 @@ impl DeepMtimeEngine {
     pub fn drain_results(&mut self) -> Vec<ScanResult> {
         let mut out = Vec::new();
         while let Ok(res) = self.rx.try_recv() {
-            let key = (res.dir.clone(), res.skip_build_cache);
-            if self.in_flight.get(&key) != Some(&res.id) {
+            if self.in_flight.get(&res.dir) != Some(&res.id) {
                 continue;
             }
-            self.in_flight.remove(&key);
+            self.in_flight.remove(&res.dir);
             if let Some(mtime) = res.mtime {
-                self.cache.insert(key, mtime);
+                self.cache.insert(res.dir.clone(), mtime);
             }
             out.push(res);
         }
@@ -221,12 +212,15 @@ impl DeepMtimeEngine {
 
     pub fn invalidate_under(&mut self, path: &Path) {
         self.cache
-            .retain(|(k, _), _| !k.starts_with(path) && !path.starts_with(k));
+            .retain(|k, _| !k.starts_with(path) && !path.starts_with(k));
         self.in_flight
-            .retain(|(k, _), _| !k.starts_with(path) && !path.starts_with(k));
-        self.queue.0.lock().unwrap().jobs.retain(|job| {
-            !job.dir.starts_with(path) && !path.starts_with(&job.dir)
-        });
+            .retain(|k, _| !k.starts_with(path) && !path.starts_with(k));
+        self.queue
+            .0
+            .lock()
+            .unwrap()
+            .jobs
+            .retain(|job| !job.dir.starts_with(path) && !path.starts_with(&job.dir));
     }
 }
 
@@ -290,10 +284,7 @@ mod tests {
         set_file_mtime(&target_dir, 1_700_000_100);
         set_file_mtime(&root, 1_700_000_100);
 
-        // Skipping build/cache dirs: should pick nested_file (1_700_000_500), ignoring target/artifact.o
-        assert_eq!(compute_deep_mtime(&root, true), Some(1_700_000_500));
-        // Not skipping build/cache dirs: should pick target/artifact.o (1_700_009_999)
-        assert_eq!(compute_deep_mtime(&root, false), Some(1_700_009_999));
+        assert_eq!(compute_deep_mtime(&root), Some(1_700_000_500));
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -302,9 +293,9 @@ mod tests {
     fn missing_directory_completes_and_can_be_retried() {
         let mut engine = DeepMtimeEngine::new();
         let dir = std::env::temp_dir().join(format!("vault_missing_{}", std::process::id()));
-        engine.request(dir.clone(), false);
+        engine.request(dir.clone());
         engine.clear_cache();
-        engine.request(dir.clone(), false);
+        engine.request(dir.clone());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let mut results = Vec::new();
         while engine.has_pending() && std::time::Instant::now() < deadline {
@@ -314,6 +305,6 @@ mod tests {
         assert!(!engine.has_pending());
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].id, 2);
-        assert!(engine.get_cached(&dir, false).is_none());
+        assert!(engine.get_cached(&dir).is_none());
     }
 }

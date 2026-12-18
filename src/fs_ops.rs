@@ -1,9 +1,9 @@
 use std::cmp::Ordering;
 use std::env;
-use std::fs;
 use std::ffi::CString;
-use std::os::unix::ffi::OsStrExt;
+use std::fs;
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -175,10 +175,18 @@ pub fn rename_new(src: &Path, dst: &Path) -> io::Result<()> {
     let dst = CString::new(dst.as_os_str().as_bytes())?;
     let result = unsafe {
         libc::renameat2(
-            libc::AT_FDCWD, src.as_ptr(), libc::AT_FDCWD, dst.as_ptr(), libc::RENAME_NOREPLACE,
+            libc::AT_FDCWD,
+            src.as_ptr(),
+            libc::AT_FDCWD,
+            dst.as_ptr(),
+            libc::RENAME_NOREPLACE,
         )
     };
-    if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 fn available(path: &Path) -> io::Result<bool> {
@@ -190,8 +198,13 @@ fn available(path: &Path) -> io::Result<bool> {
 }
 
 fn check_destination(src: &Path, dst_dir: &Path) -> io::Result<()> {
-    if fs::symlink_metadata(src)?.is_dir() && dst_dir.canonicalize()?.starts_with(src.canonicalize()?) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "destination is inside source"));
+    if fs::symlink_metadata(src)?.is_dir()
+        && dst_dir.canonicalize()?.starts_with(src.canonicalize()?)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "destination is inside source",
+        ));
     }
     Ok(())
 }
@@ -204,11 +217,18 @@ fn unique_dest_path(src: &Path, dst_dir: &Path) -> io::Result<PathBuf> {
         return Ok(candidate);
     }
     let path = Path::new(name);
-    let ext = path.extension().filter(|_| !name.as_bytes().starts_with(b"."));
+    let ext = path
+        .extension()
+        .filter(|_| !name.as_bytes().starts_with(b"."));
     let mut i = 0u64;
     loop {
         i += 1;
-        let mut copy = if ext.is_some() { path.file_stem().unwrap_or(name) } else { name }.to_owned();
+        let mut copy = if ext.is_some() {
+            path.file_stem().unwrap_or(name)
+        } else {
+            name
+        }
+        .to_owned();
         if i == 1 {
             copy.push(" (copy)");
         } else {
@@ -245,7 +265,11 @@ fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
         result
     } else if meta.is_file() {
         let mut input = fs::File::open(src)?;
-        let mut output = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(dst)?;
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dst)?;
         let result = io::copy(&mut input, &mut output)
             .and_then(|_| output.set_permissions(fs::Permissions::from_mode(meta.mode() & 0o777)));
         if result.is_err() {
@@ -253,7 +277,10 @@ fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
         }
         result
     } else {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "cannot copy special file"))
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "cannot copy special file",
+        ))
     }
 }
 
@@ -301,18 +328,21 @@ fn percent_encode_path(path: &Path) -> String {
 }
 
 fn trash_root() -> io::Result<PathBuf> {
-    if let Ok(xdg) = env::var("XDG_DATA_HOME") {
-        if !xdg.is_empty() {
-            return Ok(PathBuf::from(xdg).join("Trash"));
-        }
+    if let Ok(xdg) = env::var("XDG_DATA_HOME")
+        && !xdg.is_empty()
+    {
+        return Ok(PathBuf::from(xdg).join("Trash"));
     }
-    let home = env::var("HOME")
-        .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "HOME not set"))?;
+    let home =
+        env::var("HOME").map_err(|_| io::Error::new(io::ErrorKind::NotFound, "HOME not set"))?;
     Ok(PathBuf::from(home).join(".local/share/Trash"))
 }
 
 pub fn trash_path(src: &Path) -> io::Result<PathBuf> {
-    let trash = trash_root()?;
+    trash_into(src, &trash_root()?)
+}
+
+fn trash_into(src: &Path, trash: &Path) -> io::Result<PathBuf> {
     let files_dir = trash.join("files");
     let info_dir = trash.join("info");
     fs::create_dir_all(&files_dir)?;
@@ -325,22 +355,23 @@ pub fn trash_path(src: &Path) -> io::Result<PathBuf> {
     };
     let base_name = abs_src
         .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid filename"))?
-        .to_string_lossy();
-
-    let mut trash_name = base_name.to_string();
-    let mut counter = 1u32;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid filename"))?;
     check_destination(&abs_src, &files_dir)?;
     check_destination(&abs_src, &info_dir)?;
-    while !available(&files_dir.join(&trash_name))?
-        || !available(&info_dir.join(format!("{trash_name}.trashinfo")))?
-    {
-        trash_name = format!("{base_name}.{counter}");
+    let mut name = base_name.to_owned();
+    let mut counter = 1u32;
+    let (dest_path, info_path) = loop {
+        let dest = files_dir.join(&name);
+        let mut info_name = name.clone();
+        info_name.push(".trashinfo");
+        let info = info_dir.join(info_name);
+        if available(&dest)? && available(&info)? {
+            break (dest, info);
+        }
+        name = base_name.to_owned();
+        name.push(format!(".{counter}"));
         counter += 1;
-    }
-
-    let info_path = info_dir.join(format!("{trash_name}.trashinfo"));
-    let dest_path = files_dir.join(&trash_name);
+    };
     let del_date = format_iso8601_now();
     let encoded = percent_encode_path(&abs_src);
     let info_content = format!("[Trash Info]\nPath={encoded}\nDeletionDate={del_date}\n");
@@ -375,7 +406,9 @@ pub fn open_external(path: &Path) -> io::Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
-    std::thread::spawn(move || { let _ = child.wait(); });
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
     Ok(())
 }
 
@@ -402,10 +435,10 @@ pub fn copy_to_clipboard(text: &str, mime: Option<&str>) -> io::Result<()> {
             if let Some(mut stdin) = child.stdin.take() {
                 let _ = stdin.write_all(text.as_bytes());
             }
-            if let Ok(status) = child.wait() {
-                if status.success() {
-                    return Ok(());
-                }
+            if let Ok(status) = child.wait()
+                && status.success()
+            {
+                return Ok(());
             }
         }
     }
@@ -471,10 +504,7 @@ pub fn format_mtime_short(secs: i64) -> String {
     ];
     let mon = MONTHS.get(tm.tm_mon as usize).copied().unwrap_or("???");
     if tm.tm_year == now_tm.tm_year {
-        format!(
-            "{mon} {:2} {:02}:{:02}",
-            tm.tm_mday, tm.tm_hour, tm.tm_min
-        )
+        format!("{mon} {:2} {:02}:{:02}", tm.tm_mday, tm.tm_hour, tm.tm_min)
     } else {
         format!("{mon} {:2}  {:04}", tm.tm_mday, tm.tm_year + 1900)
     }
@@ -602,7 +632,10 @@ mod tests {
         let b = dir.join("b");
         fs::write(&a, "one").unwrap();
         fs::write(&b, "two").unwrap();
-        assert_eq!(rename_new(&a, &b).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            rename_new(&a, &b).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
         assert!(copy_recursive(&a, &b).is_err());
         assert_eq!(fs::read_to_string(&b).unwrap(), "two");
         fs::remove_file(&b).unwrap();
@@ -615,6 +648,28 @@ mod tests {
     }
 
     #[test]
+    fn trash_preserves_raw_names_and_handles_collisions() {
+        use std::ffi::OsStr;
+        let root = env::temp_dir().join(format!("vault_trash_{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let trash = root.join("Trash");
+        let src = root.join(OsStr::from_bytes(b"x\xff"));
+        fs::write(&src, "original").unwrap();
+        let first = trash_into(&src, &trash).unwrap();
+        assert_eq!(first.file_name(), src.file_name());
+        std::os::unix::fs::symlink("missing", &src).unwrap();
+        let second = trash_into(&src, &trash).unwrap();
+        assert_eq!(second.file_name().unwrap(), OsStr::from_bytes(b"x\xff.1"));
+        assert_eq!(fs::read_link(second).unwrap(), Path::new("missing"));
+        assert_eq!(fs::read_to_string(first).unwrap(), "original");
+        let info = trash
+            .join("info")
+            .join(OsStr::from_bytes(b"x\xff.1.trashinfo"));
+        assert!(fs::read_to_string(info).unwrap().contains("/x%FF\n"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn rejects_aliased_descendants_and_preserves_raw_names() {
         use std::os::unix::ffi::OsStrExt;
         let root = env::temp_dir().join(format!("vault_alias_{}", std::process::id()));
@@ -622,10 +677,16 @@ mod tests {
         let alias = root.join("alias");
         fs::create_dir_all(&src).unwrap();
         std::os::unix::fs::symlink(&src, &alias).unwrap();
-        assert_eq!(copy_to_dir(&src, &alias).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            copy_to_dir(&src, &alias).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
         let name = std::ffi::OsStr::from_bytes(b"x\xff.txt");
         fs::write(src.join(name), "hello").unwrap();
-        assert_eq!(copy_to_dir(&src.join(name), &root).unwrap(), root.join(name));
+        assert_eq!(
+            copy_to_dir(&src.join(name), &root).unwrap(),
+            root.join(name)
+        );
         fs::remove_dir_all(root).unwrap();
     }
 }

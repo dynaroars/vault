@@ -59,23 +59,22 @@ fn parse_sgr_mouse(body: &str, final_byte: u8) -> Key {
         parts.next().and_then(|s| s.parse::<u16>().ok()),
         parts.next().and_then(|s| s.parse::<usize>().ok()),
         parts.next().and_then(|s| s.parse::<usize>().ok()),
-    ) {
-        if final_byte == b'M' {
-            let r = row.saturating_sub(1);
-            let c = col.saturating_sub(1);
-            let base = btn & !0x1C; // strip Shift(4), Meta(8), Ctrl(16)
-            return match base {
-                0 => Key::MouseClick {
-                    row: r,
-                    col: c,
-                    shift: (btn & 4) != 0,
-                    ctrl: (btn & 16) != 0,
-                },
-                64 => Key::ScrollUp(r, c),
-                65 => Key::ScrollDown(r, c),
-                _ => Key::MouseIgnore,
-            };
-        }
+    ) && final_byte == b'M'
+    {
+        let r = row.saturating_sub(1);
+        let c = col.saturating_sub(1);
+        let base = btn & !0x1C; // strip Shift(4), Meta(8), Ctrl(16)
+        return match base {
+            0 => Key::MouseClick {
+                row: r,
+                col: c,
+                shift: (btn & 4) != 0,
+                ctrl: (btn & 16) != 0,
+            },
+            64 => Key::ScrollUp(r, c),
+            65 => Key::ScrollDown(r, c),
+            _ => Key::MouseIgnore,
+        };
     }
     Key::MouseIgnore
 }

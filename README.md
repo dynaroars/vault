@@ -4,7 +4,7 @@ Minimalist two-pane TUI file manager in Rust (`libc`-only), designed to pair wit
 
 ## Highlights
 - **Deep folder modified time (on by default):** Sorts directories by the latest modification time of any nested file inside them, computed asynchronously on background threads and cached in memory.
-- **Skips build/cache noise by default:** Ignores `target`, `node_modules`, `.git`, `.venv`, `__pycache__`, `.cache`, `.lake`, `dist`, `build`, etc. when computing deep mtimes (toggleable with `b`).
+- Deep mtime scans skip directories such as `target`, `node_modules`, `.git`, `.venv`, `__pycache__`, `.cache`, `.lake`, `dist`, and `build`.
 - **Two-pane workflow + mouse support:** Single-click select, double-click open/enter, Ctrl+click to toggle marks, scroll wheel per pane, clickable path breadcrumbs, clickable sort headers, and clickable bottom action bar.
 - **Safe defaults:** `d` moves items to the FreeDesktop Trash (`~/.local/share/Trash`); permanent delete requires `D` + explicit `y`.
 - **Theme-aware:** Auto-detects light/dark terminal background via OSC 11.
@@ -45,7 +45,7 @@ Terminals that forward `Shift+click` let Vault mark a range.
 | `e` / `o` | Edit with `$EDITOR`, otherwise `vmacs` or `vi` / Open with `xdg-open` |
 | `w` (`M-w`) / `W` | Copy path / Copy `file://` URI to clipboard |
 | `s` / `R` | Cycle sort (`Modified`/`Name`/`Size`) / Reverse |
-| `t` / `b` | Toggle deep vs shallow mtime / Toggle skip build/cache |
+| `t` | Toggle deep vs shallow mtime |
 | `g` / `.` | Toggle folders-first / Toggle hidden files |
 | `/` (`C-s`) / `C-g` | Incremental filter / Clear filter or marks |
 | `u` (`C-l`) | Refresh & rescan deep mtimes |

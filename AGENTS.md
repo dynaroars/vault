@@ -1,7 +1,10 @@
 # Project Instructions (`vault`)
 
 ## Core Principles
-- **Standard library first:** Keep dependencies minimal (`libc` only in `Cargo.toml`). Never add external crates unless explicitly requested.
+- **Minimize both maintained code and dependencies.**
+  Start with the standard library and `libc`.
+  Use an established, well-maintained crate when it substantially simplifies the code or handles a difficult problem more reliably.
+  Weigh that benefit against the crate's dependencies, integration work, and ongoing maintenance.
 - **Lean, clean code:** Prefer small, direct, readable implementations over heavy frameworks or feature creep.
 - **Fast & responsive:** Never block the UI thread on recursive directory scans; compute deep modified times asynchronously and cache results.
 - **Install after changes:** After every code change, run `./install.sh` to rebuild and install `vault`.
