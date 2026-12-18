@@ -187,20 +187,25 @@ impl Drop for Terminal {
 }
 
 fn parse_osc11_light(resp: &str) -> Option<bool> {
-    let rgb = resp.split("rgb:").nth(1)?;
+    let value = resp.strip_prefix("\x1b]11;rgb:")?;
+    let rgb = value
+        .strip_suffix('\x07')
+        .or_else(|| value.strip_suffix("\x1b\\"))?;
     let mut parts = rgb.split('/');
     let parse_ch = |s: &str| -> Option<u32> {
-        let hex: String = s.chars().take_while(|c| c.is_ascii_hexdigit()).take(2).collect();
-        if hex.is_empty() {
+        if !(1..=4).contains(&s.len()) || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
         }
-        let val = u32::from_str_radix(&hex, 16).ok()?;
-        Some(if hex.len() == 1 { val * 17 } else { val })
+        let value = u32::from_str_radix(s, 16).ok()?;
+        Some(value * 255 / ((1 << (4 * s.len())) - 1))
     };
     let r = parse_ch(parts.next()?)?;
     let g = parse_ch(parts.next()?)?;
     let b = parse_ch(parts.next()?)?;
-    Some(299 * r + 587 * g + 114 * b > 128_000)
+    parts
+        .next()
+        .is_none()
+        .then_some(299 * r + 587 * g + 114 * b > 128_000)
 }
 
 #[cfg(test)]
@@ -209,8 +214,17 @@ mod tests {
 
     #[test]
     fn osc11_detects_light_and_dark_backgrounds() {
-        assert_eq!(parse_osc11_light("\x1b]11;rgb:ffff/ffff/ffff\x07"), Some(true));
-        assert_eq!(parse_osc11_light("\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\"), Some(false));
+        assert_eq!(
+            parse_osc11_light("\x1b]11;rgb:ffff/ffff/ffff\x07"),
+            Some(true)
+        );
+        assert_eq!(
+            parse_osc11_light("\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\"),
+            Some(false)
+        );
+        assert_eq!(parse_osc11_light("\x1b]11;rgb:f/fff/ff\x07"), Some(true));
+        assert_eq!(parse_osc11_light("\x1b]10;rgb:ff/ff/ff\x07"), None);
+        assert_eq!(parse_osc11_light("\x1b]11;rgb:ff/ff/ff/ff\x07"), None);
         assert_eq!(parse_osc11_light("garbage"), None);
     }
 }

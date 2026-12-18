@@ -9,46 +9,52 @@ use std::path::PathBuf;
 use std::process;
 
 fn resolve_dir(arg: &str) -> PathBuf {
-    let p = PathBuf::from(arg);
-    let abs = if p.is_absolute() {
-        p
+    let path = env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("/"))
+        .join(arg);
+    let dir = if path.is_file() {
+        path.parent().unwrap_or(&path)
     } else {
-        env::current_dir().unwrap_or_else(|_| PathBuf::from("/")).join(p)
+        &path
     };
-    if abs.is_dir() {
-        abs.canonicalize().unwrap_or(abs)
-    } else if let Some(parent) = abs.parent() {
-        if parent.is_dir() {
-            parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf())
-        } else {
-            env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
-        }
-    } else {
-        env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
+    if !dir.is_dir() {
+        eprintln!("vault: no such directory '{}'", dir.display());
+        process::exit(1);
     }
+    dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
 }
 
 fn main() {
-    let mut args = env::args().skip(1);
-    let mut dirs = Vec::new();
-    while let Some(arg) = args.next() {
+    let mut paths = Vec::new();
+    let mut options = true;
+    for arg in env::args().skip(1) {
         match arg.as_str() {
-            "-v" | "--version" => {
+            "--" if options => options = false,
+            "-v" | "--version" if options => {
                 println!("vault {}", env!("CARGO_PKG_VERSION"));
                 return;
             }
-            "-h" | "--help" => {
-                println!("Usage: vault [LEFT_DIR] [RIGHT_DIR]");
-                println!("Minimalist two-pane TUI file manager with deep-mtime sorting.");
+            "-h" | "--help" if options => {
+                println!(
+                    "Usage: vault [--] [LEFT_DIR] [RIGHT_DIR]\nTab switch pane    ? help    q quit"
+                );
                 return;
             }
-            _ => dirs.push(resolve_dir(&arg)),
+            flag if options && flag.starts_with('-') && flag != "-" => {
+                eprintln!("vault: unknown option '{flag}' (use -- before a path)");
+                process::exit(1);
+            }
+            _ if paths.len() == 2 => {
+                eprintln!("vault: expected at most two paths");
+                process::exit(1);
+            }
+            _ => paths.push(arg),
         }
     }
-
-    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    let left = dirs.first().cloned().unwrap_or_else(|| cwd.clone());
-    let right = dirs.get(1).cloned().unwrap_or_else(|| left.clone());
+    let left = resolve_dir(paths.first().map_or(".", String::as_str));
+    let right = paths
+        .get(1)
+        .map_or_else(|| left.clone(), |p| resolve_dir(p));
 
     if let Err(e) = app::run(left, right) {
         eprintln!("vault: {e}");

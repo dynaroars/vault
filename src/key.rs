@@ -35,16 +35,22 @@ pub enum Key {
     Unknown,
 }
 
-fn utf8_len(first: u8) -> usize {
-    if first < 0x80 {
-        1
-    } else if first < 0xE0 {
-        2
-    } else if first < 0xF0 {
-        3
-    } else {
-        4
+fn read_char(term: &Terminal, first: u8) -> Option<char> {
+    let len = match first {
+        0..=0x7f => return Some(first as char),
+        0xc2..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf4 => 4,
+        _ => return None,
+    };
+    let mut bytes = [first; 4];
+    for byte in &mut bytes[1..len] {
+        let ReadByte::Byte(b) = term.read_continuation(20) else {
+            return None;
+        };
+        *byte = b;
     }
+    std::str::from_utf8(&bytes[..len]).ok()?.chars().next()
 }
 
 fn parse_sgr_mouse(body: &str, final_byte: u8) -> Key {
@@ -161,7 +167,7 @@ fn parse_escape(term: &Terminal) -> Key {
         ReadByte::Byte(b'[') => parse_csi(term),
         ReadByte::Byte(b'O') => parse_ss3(term),
         ReadByte::Byte(0x1B) => Key::Esc,
-        ReadByte::Byte(b) => Key::Meta(b as char),
+        ReadByte::Byte(b) => read_char(term, b).map(Key::Meta).unwrap_or(Key::Unknown),
     }
 }
 
@@ -178,26 +184,7 @@ pub fn read_key_timeout(term: &Terminal, timeout_ms: i32) -> Option<Key> {
             0x1B => parse_escape(term),
             0x1F => Key::Ctrl(b'_'),
             1..=26 => Key::Ctrl(b'a' + b - 1),
-            0x20..=0x7E => Key::Char(b as char),
-            0x80..=0xFF => {
-                let need = utf8_len(b);
-                let mut buf = [0u8; 4];
-                buf[0] = b;
-                let mut got = 1;
-                while got < need {
-                    if let ReadByte::Byte(nb) = term.read_continuation(20) {
-                        buf[got] = nb;
-                        got += 1;
-                    } else {
-                        break;
-                    }
-                }
-                std::str::from_utf8(&buf[..got])
-                    .ok()
-                    .and_then(|s| s.chars().next())
-                    .map(Key::Char)
-                    .unwrap_or(Key::Unknown)
-            }
+            0x20..=0xff => read_char(term, b).map(Key::Char).unwrap_or(Key::Unknown),
             _ => Key::Unknown,
         }),
     }

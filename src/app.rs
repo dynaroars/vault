@@ -427,7 +427,7 @@ impl App {
         }
     }
 
-    fn open_selected(&mut self, idx: usize, term: &Terminal) {
+    fn open_selected(&mut self, idx: usize) {
         let Some(entry) = self.panes[idx].selected().cloned() else {
             return;
         };
@@ -439,7 +439,6 @@ impl App {
                 Ok(()) => self.set_status(format!("Opened {}", entry.name), false),
                 Err(e) => self.set_status(format!("xdg-open failed: {e}"), true),
             }
-            let _ = term;
         }
     }
 
@@ -451,20 +450,18 @@ impl App {
             self.set_status("Cannot edit a directory", true);
             return;
         }
-        let editor = env::var("EDITOR")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| {
-                if Command::new("vmacs").arg("--version").output().is_ok() {
-                    "vmacs".into()
-                } else {
-                    "vi".into()
-                }
-            });
+        let configured = env::var("EDITOR").ok().filter(|s| !s.is_empty());
+        let mut editor = configured.as_deref().unwrap_or("vmacs");
         term.suspend();
-        let status = Command::new(&editor).arg(&entry.path).status();
+        let mut status = Command::new(editor).arg(&entry.path).status();
+        if configured.is_none() && matches!(&status, Err(e) if e.kind() == io::ErrorKind::NotFound)
+        {
+            editor = "vi";
+            status = Command::new(editor).arg(&entry.path).status();
+        }
         term.resume();
         match status {
+            Ok(exit) if !exit.success() => self.set_status(format!("{editor}: {exit}"), true),
             Ok(_) => {
                 if let Some(parent) = entry.path.parent() {
                     self.engine.invalidate_under(parent);
@@ -631,7 +628,7 @@ impl App {
                     p.ensure_visible(list_h);
                 }
             }
-            Key::Enter | Key::Right | Key::Ctrl(b'f') => self.open_selected(self.active, term),
+            Key::Enter | Key::Right | Key::Ctrl(b'f') => self.open_selected(self.active),
             Key::Backspace | Key::Left | Key::Ctrl(b'b') => self.go_parent(self.active),
             Key::Char(' ') | Key::Ctrl(b' ') => {
                 let p = &mut self.panes[self.active];
@@ -891,7 +888,7 @@ impl App {
                 });
             if is_double {
                 self.last_click = None;
-                self.open_selected(pane_idx, term);
+                self.open_selected(pane_idx);
             } else {
                 self.last_click = Some((pane_idx, entry_idx, now));
             }
@@ -1745,11 +1742,11 @@ impl App {
             "   c (F5) / m (F6)       Copy / Move to other pane",
             "   r (F2) / + (F7) / n   Rename / New dir / New file",
             "   d (Del, F8) / D       Move to Trash / Permanent delete",
-            "   e  /  o               Edit in vmacs ($EDITOR) / xdg-open",
+            "   e  /  o               Edit ($EDITOR, vmacs, vi) / xdg-open",
             "   w (M-w) / W           Copy path / Copy file:// URI",
             "   q, C-x C-c            Quit",
             "",
-            " Mouse: Click select, Double-click open, Ctrl/Shift-click mark,",
+            " Mouse: Click select, Double-click open, Ctrl-click mark,",
             "        Scroll wheel, Click breadcrumbs, headers, or bottom bar.",
             "                  Press any key to close.",
         ];

@@ -5,7 +5,7 @@ Minimalist two-pane TUI file manager in Rust (`libc`-only), designed to pair wit
 ## Highlights
 - **Deep folder modified time (on by default):** Sorts directories by the latest modification time of any nested file inside them, computed asynchronously on background threads and cached in memory.
 - **Skips build/cache noise by default:** Ignores `target`, `node_modules`, `.git`, `.venv`, `__pycache__`, `.cache`, `.lake`, `dist`, `build`, etc. when computing deep mtimes (toggleable with `b`).
-- **Two-pane workflow + mouse support:** Single-click select, double-click open/enter, Ctrl/Shift-click multi-select, scroll wheel per pane, clickable path breadcrumbs, clickable sort headers, and clickable bottom action bar.
+- **Two-pane workflow + mouse support:** Single-click select, double-click open/enter, Ctrl+click to toggle marks, scroll wheel per pane, clickable path breadcrumbs, clickable sort headers, and clickable bottom action bar.
 - **Safe defaults:** `d` moves items to the FreeDesktop Trash (`~/.local/share/Trash`); permanent delete requires `D` + explicit `y`.
 - **Theme-aware:** Auto-detects light/dark terminal background via OSC 11.
 
@@ -20,8 +20,12 @@ Installs `~/.local/bin/vault`, `~/.local/share/applications/vault.desktop`, and 
 ## Usage
 
 ```sh
-vault [LEFT_DIR] [RIGHT_DIR]
+vault [--] [LEFT_DIR] [RIGHT_DIR]
 ```
+
+Use `-h` or `--help` for options and `-v` or `--version` for the version.
+In Vex, `Shift+drag` selects terminal text.
+Terminals that forward `Shift+click` let Vault mark a range.
 
 ## Keybindings (Arrows + Emacs-ish)
 
@@ -38,7 +42,7 @@ vault [LEFT_DIR] [RIGHT_DIR]
 | `c` (`F5`) / `m` (`F6`) | Copy / Move to other pane |
 | `r` (`F2`) / `+` (`F7`) / `n` | Rename / New dir / New file |
 | `d` (`Del`, `F8`) / `D` | Move to Trash / Permanent delete |
-| `e` / `o` | Edit in `vmacs` (`$EDITOR`) / Open with `xdg-open` |
+| `e` / `o` | Edit with `$EDITOR`, otherwise `vmacs` or `vi` / Open with `xdg-open` |
 | `w` (`M-w`) / `W` | Copy path / Copy `file://` URI to clipboard |
 | `s` / `R` | Cycle sort (`Modified`/`Name`/`Size`) / Reverse |
 | `t` / `b` | Toggle deep vs shallow mtime / Toggle skip build/cache |

@@ -8,6 +8,11 @@ if [ -f "$0" ]; then
     SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 fi
 
+if [ -z "$SCRIPT_DIR" ] || [ ! -f "$SCRIPT_DIR/Cargo.toml" ]; then
+    echo "vault: run install.sh from the vault repository" >&2
+    exit 1
+fi
+
 mkdir -p "$INSTALL_DIR"
 TMP="${INSTALL_DIR}/.vault.install.$$"
 trap 'rm -f "$TMP"' EXIT
